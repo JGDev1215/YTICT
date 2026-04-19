@@ -424,7 +424,8 @@ class ExtractionJob:
                 self.total = len(videos)
 
             # Create playlist subfolder
-            pl_dir = TRANSCRIPTS_DIR / playlist_id
+            folder_name = sanitise_filename(playlist_title) if playlist_title else playlist_id
+            pl_dir = TRANSCRIPTS_DIR / folder_name
             pl_dir.mkdir(parents=True, exist_ok=True)
 
             index = load_index()
@@ -432,6 +433,7 @@ class ExtractionJob:
             # Register playlist in index
             index.setdefault("playlists", {})[playlist_id] = {
                 "title": playlist_title,
+                "folder": folder_name,
                 "video_count": len(videos),
                 "last_synced": datetime.now(timezone.utc).isoformat(),
             }
