@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+transcripts/
+index.json
+index.json.tmp
+index.json.bak
+INDEX.md
+errors.log
+extraction.log

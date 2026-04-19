@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ICT Transcript Database</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg-primary: #0a0e14;
+    --bg-secondary: #111820;
+    --bg-tertiary: #1a2230;
+    --bg-card: #141c28;
+    --border: #1e2a3a;
+    --border-active: #2a6af0;
+    --text-primary: #d4dae4;
+    --text-secondary: #6b7a8d;
+    --text-muted: #3d4f63;
+    --accent: #2a6af0;
+    --accent-glow: rgba(42, 106, 240, 0.15);
+    --green: #22c55e;
+    --green-dim: rgba(34, 197, 94, 0.12);
+    --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.12);
+    --red: #ef4444;
+    --red-dim: rgba(239, 68, 68, 0.12);
+    --mono: 'JetBrains Mono', monospace;
+    --sans: 'IBM Plex Sans', sans-serif;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Subtle grid background */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image:
+      linear-gradient(var(--border) 1px, transparent 1px),
+      linear-gradient(90deg, var(--border) 1px, transparent 1px);
+    background-size: 60px 60px;
+    opacity: 0.08;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .app {
+    position: relative;
+    z-index: 1;
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 40px 24px;
+  }
+
+  /* Header */
+  .header {
+    margin-bottom: 48px;
+  }
+
+  .header-top {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 8px;
+  }
+
+  .header-icon {
+    width: 36px;
+    height: 36px;
+    background: var(--accent);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: 14px;
+    color: #fff;
+    letter-spacing: -0.5px;
+    flex-shrink: 0;
+  }
+
+  .header h1 {
+    font-family: var(--mono);
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.5px;
+    color: var(--text-primary);
+  }
+
+  .header h1 span {
+    color: var(--text-muted);
+    font-weight: 400;
+  }
+
+  .header-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-left: 50px;
+    font-family: var(--mono);
+    font-weight: 300;
+  }
+
+  /* Stats bar */
+  .stats-bar {
+    display: flex;
+    gap: 1px;
+    background: var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    margin-bottom: 36px;
+  }
+
+  .stat-item {
+    flex: 1;
+    background: var(--bg-secondary);
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .stat-item:first-child { border-radius: 10px 0 0 10px; }
+  .stat-item:last-child { border-radius: 0 10px 10px 0; }
+
+  .stat-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1.5px;
+    color: var(--text-muted);
+    font-family: var(--mono);
+    font-weight: 500;
+  }
+
+  .stat-value {
+    font-size: 24px;
+    font-weight: 700;
+    font-family: var(--mono);
+    color: var(--text-primary);
+  }
+
+  .stat-value.accent { color: var(--accent); }
+  .stat-value.green { color: var(--green); }
+  .stat-value.amber { color: var(--amber); }
+
+  /* Input section */
+  .input-section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px;
+    margin-bottom: 32px;
+    transition: border-color 0.2s;
+  }
+
+  .input-section:focus-within {
+    border-color: var(--border-active);
+    box-shadow: 0 0 0 3px var(--accent-glow);
+  }
+
+  .input-mode-tabs {
+    display: flex;
+    gap: 2px;
+    margin-bottom: 20px;
+    background: var(--bg-primary);
+    border-radius: 8px;
+    padding: 3px;
+    width: fit-content;
+  }
+
+  .input-mode-btn {
+    background: none;
+    border: none;
+    padding: 9px 20px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    border-radius: 6px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    transition: all 0.15s;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .input-mode-btn:hover { color: var(--text-primary); }
+
+  .input-mode-btn.active {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  }
+
+  .input-mode-icon {
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .input-pane { display: none; }
+  .input-pane.active { display: block; }
+
+  .input-label {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1.5px;
+    color: var(--text-muted);
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .input-label::before {
+    content: '>';
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .input-row {
+    display: flex;
+    gap: 10px;
+  }
+
+  .url-input {
+    flex: 1;
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 18px;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--text-primary);
+    outline: none;
+    transition: border-color 0.2s;
+  }
+
+  .url-input::placeholder {
+    color: var(--text-muted);
+  }
+
+  .url-input:focus {
+    border-color: var(--accent);
+  }
+
+  .url-textarea {
+    width: 100%;
+    min-height: 120px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 18px;
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--text-primary);
+    outline: none;
+    resize: vertical;
+    transition: border-color 0.2s;
+    line-height: 1.7;
+  }
+
+  .url-textarea::placeholder { color: var(--text-muted); }
+  .url-textarea:focus { border-color: var(--accent); }
+
+  .input-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 14px;
+  }
+
+  .url-count {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    transition: color 0.2s;
+  }
+
+  .url-count.has-urls { color: var(--accent); }
+
+  .btn-extract {
+    background: var(--accent);
+    border: none;
+    border-radius: 8px;
+    padding: 14px 28px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    cursor: pointer;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+
+  .btn-extract:hover {
+    background: #3578ff;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 16px rgba(42, 106, 240, 0.3);
+  }
+
+  .btn-extract:active {
+    transform: translateY(0);
+  }
+
+  .btn-extract:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+  }
+
+  .input-hint {
+    margin-top: 12px;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+
+  .input-hint code {
+    background: var(--bg-tertiary);
+    padding: 2px 6px;
+    border-radius: 3px;
+    color: var(--text-secondary);
+  }
+
+  /* Tab controls */
+  .tab-controls {
+    display: flex;
+    gap: 2px;
+    margin-bottom: 20px;
+    background: var(--bg-secondary);
+    border-radius: 8px;
+    padding: 3px;
+    width: fit-content;
+  }
+
+  .tab-btn {
+    background: none;
+    border: none;
+    padding: 9px 20px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    cursor: pointer;
+    border-radius: 6px;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    transition: all 0.15s;
+  }
+
+  .tab-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .tab-btn.active {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+  }
+
+  /* Table */
+  .table-wrap {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .table-header {
+    display: grid;
+    grid-template-columns: 50px 1fr 200px 100px 90px;
+    padding: 14px 20px;
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1.5px;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .table-row {
+    display: grid;
+    grid-template-columns: 50px 1fr 200px 100px 90px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+    transition: background 0.1s;
+    cursor: default;
+  }
+
+  .table-row:last-child { border-bottom: none; }
+
+  .table-row:hover {
+    background: rgba(42, 106, 240, 0.04);
+  }
+
+  .row-seq {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+
+  .row-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 16px;
+  }
+
+  .row-playlist {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-date {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .row-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .status-done .status-dot { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .status-done { color: var(--green); }
+
+  .status-error .status-dot { background: var(--red); }
+  .status-error { color: var(--red); }
+
+  .status-pending .status-dot { background: var(--amber); animation: pulse 1.5s ease infinite; }
+  .status-pending { color: var(--amber); }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+
+  /* Progress bar for active extraction */
+  .progress-section {
+    margin-bottom: 32px;
+    display: none;
+  }
+
+  .progress-section.active {
+    display: block;
+  }
+
+  .progress-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-active);
+    border-radius: 12px;
+    padding: 24px 28px;
+    box-shadow: 0 0 0 3px var(--accent-glow);
+  }
+
+  .progress-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+  }
+
+  .progress-label {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .progress-count {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .progress-track {
+    height: 4px;
+    background: var(--bg-primary);
+    border-radius: 2px;
+    overflow: hidden;
+    margin-bottom: 10px;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), #5b8def);
+    border-radius: 2px;
+    transition: width 0.4s ease;
+  }
+
+  .progress-current {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Search */
+  .search-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+  }
+
+  .search-input {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 16px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-primary);
+    outline: none;
+    width: 280px;
+    transition: border-color 0.2s;
+  }
+
+  .search-input::placeholder { color: var(--text-muted); }
+  .search-input:focus { border-color: var(--accent); }
+
+  .results-count {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  /* Empty state */
+  .empty-state {
+    padding: 60px 20px;
+    text-align: center;
+  }
+
+  .empty-icon {
+    font-size: 32px;
+    margin-bottom: 16px;
+    opacity: 0.3;
+  }
+
+  .empty-text {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.6;
+  }
+
+  /* Responsive */
+  @media (max-width: 768px) {
+    .app { padding: 20px 16px; }
+    .stats-bar { flex-direction: column; }
+    .input-row { flex-direction: column; }
+    .table-header, .table-row {
+      grid-template-columns: 40px 1fr 80px;
+    }
+    .row-playlist, .row-date { display: none; }
+    .table-header div:nth-child(3),
+    .table-header div:nth-child(4) { display: none; }
+    .search-row { flex-direction: column; gap: 12px; align-items: stretch; }
+    .search-input { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- Header -->
+  <div class="header">
+    <div class="header-top">
+      <div class="header-icon">DB</div>
+      <h1>ICT Transcript <span>Database</span></h1>
+    </div>
+    <div class="header-sub">youtube → .md transcript library</div>
+  </div>
+
+  <!-- Stats -->
+  <div class="stats-bar">
+    <div class="stat-item">
+      <div class="stat-label">Total Videos</div>
+      <div class="stat-value accent" id="stat-total">0</div>
+    </div>
+    <div class="stat-item">
+      <div class="stat-label">Extracted</div>
+      <div class="stat-value green" id="stat-done">0</div>
+    </div>
+    <div class="stat-item">
+      <div class="stat-label">Errors</div>
+      <div class="stat-value amber" id="stat-errors">0</div>
+    </div>
+    <div class="stat-item">
+      <div class="stat-label">Playlists</div>
+      <div class="stat-value" id="stat-playlists">0</div>
+    </div>
+  </div>
+
+  <!-- URL Input -->
+  <div class="input-section">
+    <div class="input-mode-tabs">
+      <button class="input-mode-btn active" onclick="setInputMode(this, 'playlist')">
+        <span class="input-mode-icon">☰</span> Playlist
+      </button>
+      <button class="input-mode-btn" onclick="setInputMode(this, 'videos')">
+        <span class="input-mode-icon">▶</span> Individual Videos
+      </button>
+    </div>
+
+    <!-- Playlist mode -->
+    <div class="input-pane active" id="pane-playlist">
+      <div class="input-label">Paste playlist URL</div>
+      <div class="input-row">
+        <input type="text" class="url-input" id="url-input-playlist"
+          placeholder="https://www.youtube.com/watch?v=...&list=PLVgHx4Z63pa..." />
+        <button class="btn-extract" id="btn-extract-playlist" onclick="handleExtract('playlist')">Extract</button>
+      </div>
+      <div class="input-hint">
+        Paste a YouTube playlist URL — all videos in the playlist will be queued
+      </div>
+    </div>
+
+    <!-- Individual videos mode -->
+    <div class="input-pane" id="pane-videos">
+      <div class="input-label">Paste video URLs — one per line</div>
+      <textarea class="url-textarea" id="url-input-videos"
+        placeholder="https://www.youtube.com/watch?v=yQM1Ut9V7mk
+https://www.youtube.com/watch?v=aQrd75xwBS4
+https://youtu.be/dQw4w9WgXcQ"></textarea>
+      <div class="input-footer">
+        <span class="url-count" id="url-count">0 URLs detected</span>
+        <button class="btn-extract" id="btn-extract-videos" onclick="handleExtract('videos')">Extract</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Progress (shown during extraction) -->
+  <div class="progress-section" id="progress-section">
+    <div class="progress-card">
+      <div class="progress-top">
+        <div class="progress-label">Extracting transcripts...</div>
+        <div class="progress-count" id="progress-count">12 / 28</div>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progress-fill" style="width: 42%"></div>
+      </div>
+      <div class="progress-current" id="progress-current">ICT Mentorship 2022 — Ep. 12: Order Blocks Revisited</div>
+    </div>
+  </div>
+
+  <!-- Tabs + Search -->
+  <div class="search-row">
+    <div class="tab-controls">
+      <button class="tab-btn active" onclick="setTab(this, 'all')">All</button>
+      <button class="tab-btn" onclick="setTab(this, 'done')">Extracted</button>
+      <button class="tab-btn" onclick="setTab(this, 'error')">Errors</button>
+    </div>
+    <input type="text" class="search-input" placeholder="Search titles..." oninput="filterTable(this.value)" />
+    <span class="results-count" id="results-count"></span>
+  </div>
+
+  <!-- Table -->
+  <div class="table-wrap">
+    <div class="table-header">
+      <div>#</div>
+      <div>Title</div>
+      <div>Playlist</div>
+      <div>Date</div>
+      <div>Status</div>
+    </div>
+    <div id="table-body"></div>
+  </div>
+
+</div>
+
+<script>
+  // Demo data
+  const demoData = [
+    { seq: 1, title: "Pattern Recognition - Fiber OTE NYO and Asian Session", playlist: "Pattern Recognition", date: "2017-03-15", status: "done" },
+    { seq: 2, title: "ICT Optimal Trade Entry — Long Setup", playlist: "Pattern Recognition", date: "2017-03-18", status: "done" },
+    { seq: 3, title: "ICT Breaker Block — Bullish Example", playlist: "Pattern Recognition", date: "2017-03-22", status: "done" },
+    { seq: 4, title: "Fair Value Gap — 15min Timeframe", playlist: "Pattern Recognition", date: "2017-04-01", status: "done" },
+    { seq: 5, title: "Liquidity Sweep and Displacement", playlist: "Pattern Recognition", date: "2017-04-05", status: "error" },
+    { seq: 6, title: "ICT Silver Bullet — NY AM Session", playlist: "ICT Mentorship 2022", date: "2022-01-10", status: "done" },
+    { seq: 7, title: "Order Block Refinement — M15 to M1", playlist: "ICT Mentorship 2022", date: "2022-01-14", status: "done" },
+    { seq: 8, title: "Session Liquidity — Asian to London", playlist: "ICT Mentorship 2022", date: "2022-01-21", status: "done" },
+    { seq: 9, title: "AMD Model — Live NQ Example", playlist: "ICT Mentorship 2022", date: "2022-02-02", status: "done" },
+    { seq: 10, title: "Venom Model — Turtle Soup Pattern", playlist: "ICT Mentorship 2022", date: "2022-02-08", status: "error" },
+    { seq: 11, title: "Opening Range Theory — First 30min", playlist: "ICT 2024 Lectures", date: "2024-03-11", status: "done" },
+    { seq: 12, title: "Suspension Blocks and NDOG", playlist: "ICT 2024 Lectures", date: "2024-03-15", status: "done" },
+    { seq: 13, title: "IFVG — Inversion Fair Value Gap", playlist: "ICT 2024 Lectures", date: "2024-03-20", status: "done" },
+    { seq: 14, title: "Unicorn Model — ES Setup", playlist: "ICT 2024 Lectures", date: "2024-04-02", status: "done" },
+    { seq: 15, title: "Judas Swing — London Open", playlist: "ICT 2024 Lectures", date: "2024-04-08", status: "done" },
+  ];
+
+  let currentFilter = 'all';
+  let searchQuery = '';
+  let inputMode = 'playlist';
+
+  function setInputMode(el, mode) {
+    document.querySelectorAll('.input-mode-btn').forEach(b => b.classList.remove('active'));
+    el.classList.add('active');
+    inputMode = mode;
+    document.getElementById('pane-playlist').classList.toggle('active', mode === 'playlist');
+    document.getElementById('pane-videos').classList.toggle('active', mode === 'videos');
+  }
+
+  // Live URL counter for textarea
+  document.addEventListener('DOMContentLoaded', () => {
+    const ta = document.getElementById('url-input-videos');
+    ta.addEventListener('input', () => {
+      const lines = ta.value.split('\n').filter(l => /youtube\.com|youtu\.be/i.test(l.trim()));
+      const counter = document.getElementById('url-count');
+      counter.textContent = `${lines.length} URL${lines.length !== 1 ? 's' : ''} detected`;
+      counter.classList.toggle('has-urls', lines.length > 0);
+    });
+  });
+
+  function updateStats() {
+    document.getElementById('stat-total').textContent = demoData.length;
+    document.getElementById('stat-done').textContent = demoData.filter(d => d.status === 'done').length;
+    document.getElementById('stat-errors').textContent = demoData.filter(d => d.status === 'error').length;
+    const playlists = new Set(demoData.map(d => d.playlist));
+    document.getElementById('stat-playlists').textContent = playlists.size;
+  }
+
+  function renderTable() {
+    const body = document.getElementById('table-body');
+    let filtered = demoData;
+
+    if (currentFilter === 'done') filtered = filtered.filter(d => d.status === 'done');
+    if (currentFilter === 'error') filtered = filtered.filter(d => d.status === 'error');
+    if (searchQuery) filtered = filtered.filter(d => d.title.toLowerCase().includes(searchQuery.toLowerCase()));
+
+    if (filtered.length === 0) {
+      body.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">⊘</div>
+          <div class="empty-text">No transcripts match your filter</div>
+        </div>`;
+      return;
+    }
+
+    const escHtml = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    body.innerHTML = filtered.map(d => `
+      <div class="table-row">
+        <div class="row-seq">${String(d.seq).padStart(3, '0')}</div>
+        <div class="row-title">${escHtml(d.title)}</div>
+        <div class="row-playlist">${escHtml(d.playlist)}</div>
+        <div class="row-date">${d.date}</div>
+        <div class="row-status status-${d.status}">
+          <span class="status-dot"></span>
+          ${d.status === 'done' ? 'Done' : d.status === 'error' ? 'Error' : 'Pending'}
+        </div>
+      </div>
+    `).join('');
+
+    document.getElementById('results-count').textContent = `${filtered.length} of ${demoData.length} videos`;
+  }
+
+  function setTab(el, filter) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    el.classList.add('active');
+    currentFilter = filter;
+    renderTable();
+  }
+
+  function filterTable(val) {
+    searchQuery = val;
+    renderTable();
+  }
+
+  function handleExtract(mode) {
+    let btn, inputEl;
+
+    if (mode === 'playlist') {
+      inputEl = document.getElementById('url-input-playlist');
+      btn = document.getElementById('btn-extract-playlist');
+      const url = inputEl.value.trim();
+      if (!url) return;
+      if (!/youtube\.com|youtu\.be/i.test(url)) {
+        inputEl.style.borderColor = '#ef4444';
+        setTimeout(() => inputEl.style.borderColor = '', 1500);
+        return;
+      }
+      if (!/list=/i.test(url)) {
+        inputEl.style.borderColor = '#f59e0b';
+        setTimeout(() => inputEl.style.borderColor = '', 1500);
+        return;
+      }
+    } else {
+      inputEl = document.getElementById('url-input-videos');
+      btn = document.getElementById('btn-extract-videos');
+      const urls = inputEl.value.split('\n')
+        .map(l => l.trim())
+        .filter(l => /youtube\.com|youtu\.be/i.test(l));
+      if (urls.length === 0) {
+        inputEl.style.borderColor = '#ef4444';
+        setTimeout(() => inputEl.style.borderColor = '', 1500);
+        return;
+      }
+    }
+
+    const sourceLabel = mode === 'playlist' ? 'Playlist Import' : 'Individual Import';
+    const prog = document.getElementById('progress-section');
+    prog.classList.add('active');
+    btn.disabled = true;
+    btn.textContent = 'Running...';
+
+    const demoTitles = mode === 'playlist' ? [
+      "ICT General Market Commentary — Nov 24, 2025",
+      "ICT General Market Commentary — Nov 21, 2025",
+      "ICT General Market Commentary — Nov 19, 2025",
+      "ICT General Market Commentary — Nov 17, 2025",
+      "ICT General Market Commentary — Nov 14, 2025",
+    ] : inputEl.value.split('\n')
+        .map(l => l.trim())
+        .filter(l => /youtube\.com|youtu\.be/i.test(l))
+        .map((u, i) => `Video ${i + 1} — ${u.slice(-11)}`);
+
+    const total = demoTitles.length;
+    let count = 0;
+
+    const iv = setInterval(() => {
+      count++;
+      document.getElementById('progress-count').textContent = `${count} / ${total}`;
+      document.getElementById('progress-fill').style.width = `${(count / total) * 100}%`;
+      document.getElementById('progress-current').textContent = demoTitles[count - 1] || '';
+
+      if (count >= total) {
+        clearInterval(iv);
+        prog.classList.remove('active');
+        btn.disabled = false;
+        btn.textContent = 'Extract';
+        inputEl.value = '';
+        if (mode === 'videos') {
+          document.getElementById('url-count').textContent = '0 URLs detected';
+          document.getElementById('url-count').classList.remove('has-urls');
+        }
+
+        const baseSeq = demoData.length;
+        demoTitles.forEach((t, i) => {
+          demoData.push({
+            seq: baseSeq + i + 1,
+            title: t,
+            playlist: sourceLabel,
+            date: '2025-11-24',
+            status: i === 2 ? 'error' : 'done'
+          });
+        });
+        updateStats();
+        renderTable();
+      }
+    }, 400);
+  }
+
+  updateStats();
+  renderTable();
+</script>
+</body>
+</html>
