@@ -27,6 +27,10 @@ from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory
 from youtube_transcript_api import YouTubeTranscriptApi
 
+# Always invoke yt-dlp via the same Python that runs this script so it works
+# whether the venv is activated or not (no dependency on PATH having yt-dlp).
+_YT_DLP = [sys.executable, "-m", "yt_dlp"]
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -173,18 +177,19 @@ def log_error(video_id: str, url: str, reason: str):
 # Video Metadata via yt-dlp
 # ---------------------------------------------------------------------------
 
-def fetch_playlist_videos(playlist_url: str) -> list[dict]:
+def fetch_playlist_videos(playlist_url: str) -> tuple[list[dict], str | None]:
     """
-    Use yt-dlp to enumerate all videos in a playlist.
-    Returns list of dicts with: id, title, upload_date, duration, sequence.
+    Use yt-dlp to enumerate all videos in a playlist via JSON output.
+    Returns (videos, playlist_title).
+    videos = list of {id, title, upload_date, duration, sequence}
     """
     import subprocess
 
     cmd = [
-        "yt-dlp",
+        *_YT_DLP,
         "--flat-playlist",
         "--no-download",
-        "--print", "%(id)s\t%(title)s\t%(upload_date)s\t%(duration)s\t%(playlist_index)s",
+        "--print-json",
         "--no-warnings",
         playlist_url,
     ]
@@ -192,59 +197,68 @@ def fetch_playlist_videos(playlist_url: str) -> list[dict]:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     except FileNotFoundError:
-        log.error("yt-dlp not found on PATH. Install with: pip install yt-dlp")
-        return []
+        log.error("yt-dlp module not found. Install with: pip install yt-dlp")
+        return [], None
     except subprocess.TimeoutExpired:
         log.error(f"yt-dlp timed out fetching playlist: {playlist_url}")
-        return []
+        return [], None
 
     if result.returncode != 0:
         log.error(f"yt-dlp failed (rc={result.returncode}): {result.stderr[:300]}")
-        return []
+        return [], None
 
     videos = []
+    playlist_title = None
 
     for line in result.stdout.strip().split("\n"):
         if not line.strip():
             continue
-        parts = line.split("\t")
-        if len(parts) >= 5:
-            upload_date = parts[2] if parts[2] != "NA" else None
-            if upload_date and len(upload_date) == 8:
-                upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
 
-            duration = None
+        # Capture playlist title from first entry that has it
+        if playlist_title is None:
+            playlist_title = entry.get("playlist_title") or entry.get("playlist")
+
+        upload_date = entry.get("upload_date")
+        if upload_date and len(upload_date) == 8:
+            upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+        elif upload_date == "":
+            upload_date = None
+
+        duration = entry.get("duration")
+        if isinstance(duration, str):
             try:
-                duration = float(parts[3]) if parts[3] != "NA" else None
+                duration = float(duration)
             except (ValueError, TypeError):
-                pass
+                duration = None
 
-            seq = None
-            try:
-                seq = int(parts[4]) if parts[4] != "NA" else None
-            except (ValueError, TypeError):
-                pass
+        vid_id = entry.get("id") or entry.get("url", "").split("?v=")[-1]
+        if not vid_id:
+            continue
 
-            videos.append({
-                "id": parts[0],
-                "title": parts[1],
-                "upload_date": upload_date,
-                "duration": duration,
-                "sequence": seq,
-            })
+        videos.append({
+            "id": vid_id,
+            "title": entry.get("title") or vid_id,
+            "upload_date": upload_date,
+            "duration": duration,
+            "sequence": entry.get("playlist_index"),
+        })
 
-    return videos
+    return videos, playlist_title
 
 
 def fetch_video_metadata(video_id: str) -> dict | None:
-    """Fetch metadata for a single video via yt-dlp."""
+    """Fetch metadata for a single video via yt-dlp JSON output."""
     import subprocess
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     cmd = [
-        "yt-dlp",
+        *_YT_DLP,
         "--no-download",
-        "--print", "%(id)s\t%(title)s\t%(upload_date)s\t%(duration)s",
+        "--print-json",
         "--no-warnings",
         url,
     ]
@@ -254,25 +268,25 @@ def fetch_video_metadata(video_id: str) -> dict | None:
         if result.returncode != 0:
             log.warning(f"yt-dlp failed for {video_id} (rc={result.returncode})")
             return None
-        line = result.stdout.strip()
+        line = result.stdout.strip().split("\n")[0]
         if not line:
             return None
-        parts = line.split("\t")
-        if len(parts) >= 4:
-            upload_date = parts[2] if parts[2] != "NA" else None
-            if upload_date and len(upload_date) == 8:
-                upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
-            duration = None
+        entry = json.loads(line)
+        upload_date = entry.get("upload_date")
+        if upload_date and len(upload_date) == 8:
+            upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+        duration = entry.get("duration")
+        if isinstance(duration, str):
             try:
-                duration = float(parts[3]) if parts[3] != "NA" else None
+                duration = float(duration)
             except (ValueError, TypeError):
-                pass
-            return {
-                "id": parts[0],
-                "title": parts[1],
-                "upload_date": upload_date,
-                "duration": duration,
-            }
+                duration = None
+        return {
+            "id": entry.get("id", video_id),
+            "title": entry.get("title") or video_id,
+            "upload_date": upload_date,
+            "duration": duration,
+        }
     except Exception as e:
         log.warning(f"yt-dlp metadata failed for {video_id}: {e}")
     return None
@@ -400,7 +414,7 @@ class ExtractionJob:
             with self.lock:
                 self.current_title = "Fetching playlist metadata..."
 
-            videos = fetch_playlist_videos(playlist_url)
+            videos, playlist_title = fetch_playlist_videos(playlist_url)
 
             if not videos:
                 log.error(f"No videos found in playlist: {playlist_url}")
@@ -408,17 +422,6 @@ class ExtractionJob:
 
             with self.lock:
                 self.total = len(videos)
-
-            # Get playlist title via yt-dlp
-            playlist_title = None
-            import subprocess
-            try:
-                cmd = ["yt-dlp", "--flat-playlist", "--print", "%(playlist_title)s",
-                       "--playlist-items", "1", playlist_url]
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-                playlist_title = result.stdout.strip() or None
-            except Exception:
-                pass
 
             # Create playlist subfolder
             pl_dir = TRANSCRIPTS_DIR / playlist_id
