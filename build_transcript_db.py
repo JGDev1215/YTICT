@@ -6,11 +6,11 @@ Flask server + extraction pipeline for building a searchable library
 of ICT YouTube transcripts stored as .md files.
 
 Usage:
-    python build_transcript_db.py              # Start Flask server on port 5000
+    python build_transcript_db.py              # Start Flask server on port 5001
     python build_transcript_db.py --port 8080  # Custom port
 
 Dependencies:
-    pip install flask youtube-transcript-api yt-dlp
+    pip install -r requirements.txt
 """
 
 import os
@@ -26,7 +26,6 @@ from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 from youtube_transcript_api import YouTubeTranscriptApi
-from youtube_transcript_api.formatters import TextFormatter
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -45,7 +44,7 @@ COOLDOWN_FACTOR = 0.8      # reduce delay on consecutive successes
 MAX_RETRIES = 3            # retries per video before marking error
 
 # ---------------------------------------------------------------------------
-# Logging
+# Logging (file handler added inside main() so log file isn't created on import)
 # ---------------------------------------------------------------------------
 
 logging.basicConfig(
@@ -73,6 +72,7 @@ def parse_video_id(url: str) -> str | None:
     patterns = [
         r"(?:v=|/v/)([a-zA-Z0-9_-]{11})",
         r"youtu\.be/([a-zA-Z0-9_-]{11})",
+        r"(?:shorts|live|embed)/([a-zA-Z0-9_-]{11})",
     ]
     for p in patterns:
         m = re.search(p, url)
@@ -114,16 +114,25 @@ def format_timestamp(seconds: float) -> str:
 def load_index() -> dict:
     """Load or initialise the master index."""
     if INDEX_JSON.exists():
-        with open(INDEX_JSON, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(INDEX_JSON, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            log.error(f"index.json corrupt ({e}); resetting. Backup saved to index.json.bak")
+            try:
+                INDEX_JSON.replace(INDEX_JSON.with_suffix(".json.bak"))
+            except Exception:
+                pass
     return {"version": 1, "last_updated": None, "playlists": {}, "videos": {}}
 
 
 def save_index(index: dict):
-    """Write master index to disk."""
+    """Write master index to disk atomically (temp-file + rename)."""
     index["last_updated"] = datetime.now(timezone.utc).isoformat()
-    with open(INDEX_JSON, "w", encoding="utf-8") as f:
+    tmp = INDEX_JSON.with_suffix(".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(index, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, INDEX_JSON)
 
 
 def rebuild_index_md(index: dict):
@@ -167,7 +176,7 @@ def log_error(video_id: str, url: str, reason: str):
 def fetch_playlist_videos(playlist_url: str) -> list[dict]:
     """
     Use yt-dlp to enumerate all videos in a playlist.
-    Returns list of dicts with: id, title, upload_date, duration, playlist_index.
+    Returns list of dicts with: id, title, upload_date, duration, sequence.
     """
     import subprocess
 
@@ -180,7 +189,19 @@ def fetch_playlist_videos(playlist_url: str) -> list[dict]:
         playlist_url,
     ]
 
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except FileNotFoundError:
+        log.error("yt-dlp not found on PATH. Install with: pip install yt-dlp")
+        return []
+    except subprocess.TimeoutExpired:
+        log.error(f"yt-dlp timed out fetching playlist: {playlist_url}")
+        return []
+
+    if result.returncode != 0:
+        log.error(f"yt-dlp failed (rc={result.returncode}): {result.stderr[:300]}")
+        return []
+
     videos = []
 
     for line in result.stdout.strip().split("\n"):
@@ -230,6 +251,9 @@ def fetch_video_metadata(video_id: str) -> dict | None:
 
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            log.warning(f"yt-dlp failed for {video_id} (rc={result.returncode})")
+            return None
         line = result.stdout.strip()
         if not line:
             return None
@@ -255,39 +279,44 @@ def fetch_video_metadata(video_id: str) -> dict | None:
 
 
 # ---------------------------------------------------------------------------
-# Transcript Extraction
+# Transcript Extraction (youtube-transcript-api v1.x)
 # ---------------------------------------------------------------------------
 
 def fetch_transcript(video_id: str) -> tuple[list[dict] | None, str, str]:
     """
-    Fetch transcript for a video.
+    Fetch transcript for a video using youtube-transcript-api v1.x.
     Returns: (segments, language, caption_type)
     segments = list of {text, start, duration}
     """
     try:
-        transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+        ytt = YouTubeTranscriptApi()
+        transcript_list = ytt.list(video_id)
 
-        # Prefer manually created transcripts
+        # Prefer manually created English
         try:
-            transcript = transcript_list.find_manually_created_transcript(["en"])
-            segments = transcript.fetch()
-            return segments, "en", "manual"
+            t = transcript_list.find_manually_created_transcript(["en"])
+            return t.fetch().to_raw_data(), "en", "manual"
         except Exception:
             pass
 
-        # Fall back to auto-generated
+        # Fall back to auto-generated English
         try:
-            transcript = transcript_list.find_generated_transcript(["en"])
-            segments = transcript.fetch()
-            return segments, "en", "auto-generated"
+            t = transcript_list.find_generated_transcript(["en"])
+            return t.fetch().to_raw_data(), "en", "auto-generated"
         except Exception:
             pass
 
-        # Try any available language
-        for transcript in transcript_list:
-            segments = transcript.fetch()
-            return segments, transcript.language_code, "manual" if not transcript.is_generated else "auto-generated"
+        # Try any available language — per-transcript try/except so one bad entry doesn't abort
+        for t in transcript_list:
+            try:
+                segs = t.fetch().to_raw_data()
+                ctype = "auto-generated" if t.is_generated else "manual"
+                log.info(f"Using {t.language_code} transcript for {video_id} (no English available)")
+                return segs, t.language_code, ctype
+            except Exception:
+                continue
 
+        return None, "", ""
     except Exception as e:
         log.warning(f"Transcript fetch failed for {video_id}: {e}")
         return None, "", ""
@@ -308,12 +337,12 @@ def build_md_content(meta: dict, segments: list[dict], language: str, caption_ty
                      playlist_id: str | None = None, playlist_title: str | None = None,
                      sequence: int | None = None) -> str:
     """Build complete .md file content with YAML frontmatter."""
-    duration_str = format_duration(meta["duration"]) if meta.get("duration") else "unknown"
+    duration_str = format_duration(meta["duration"]) if meta.get("duration") is not None else "unknown"
     today = datetime.now().strftime("%Y-%m-%d")
 
     frontmatter = [
         "---",
-        f'title: "{meta.get("title", "Unknown")}"',
+        f'title: {json.dumps(meta.get("title", "Unknown"))}',  # json.dumps escapes quotes/backslashes
         f'video_id: "{meta["id"]}"',
         f'url: "https://www.youtube.com/watch?v={meta["id"]}"',
         f'playlist_id: {json.dumps(playlist_id)}',
@@ -360,166 +389,163 @@ class ExtractionJob:
 
     def run_playlist(self, playlist_url: str):
         """Extract all transcripts from a playlist."""
-        playlist_id = parse_playlist_id(playlist_url)
-        if not playlist_id:
-            log.error(f"Could not parse playlist ID from: {playlist_url}")
-            return
+        try:
+            playlist_id = parse_playlist_id(playlist_url)
+            if not playlist_id:
+                log.error(f"Could not parse playlist ID from: {playlist_url}")
+                return
 
-        with self.lock:
-            self.running = True
-            self.completed = 0
-            self.errors = 0
-            self.current_title = "Fetching playlist metadata..."
+            log.info(f"Fetching playlist metadata: {playlist_id}")
 
-        log.info(f"Fetching playlist metadata: {playlist_id}")
-        videos = fetch_playlist_videos(playlist_url)
+            with self.lock:
+                self.current_title = "Fetching playlist metadata..."
 
-        if not videos:
-            log.error(f"No videos found in playlist: {playlist_url}")
+            videos = fetch_playlist_videos(playlist_url)
+
+            if not videos:
+                log.error(f"No videos found in playlist: {playlist_url}")
+                return
+
+            with self.lock:
+                self.total = len(videos)
+
+            # Get playlist title via yt-dlp
+            playlist_title = None
+            import subprocess
+            try:
+                cmd = ["yt-dlp", "--flat-playlist", "--print", "%(playlist_title)s",
+                       "--playlist-items", "1", playlist_url]
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                playlist_title = result.stdout.strip() or None
+            except Exception:
+                pass
+
+            # Create playlist subfolder
+            pl_dir = TRANSCRIPTS_DIR / playlist_id
+            pl_dir.mkdir(parents=True, exist_ok=True)
+
+            index = load_index()
+
+            # Register playlist in index
+            index.setdefault("playlists", {})[playlist_id] = {
+                "title": playlist_title,
+                "video_count": len(videos),
+                "last_synced": datetime.now(timezone.utc).isoformat(),
+            }
+
+            delay = INITIAL_DELAY
+            consecutive_ok = 0
+
+            for video in videos:
+                vid_id = video["id"]
+
+                # Skip already-extracted
+                if vid_id in index.get("videos", {}) and index["videos"][vid_id].get("status") == "done":
+                    log.info(f"Skipping (already extracted): {vid_id}")
+                    with self.lock:
+                        self.completed += 1
+                    continue
+
+                with self.lock:
+                    self.current_title = video.get("title", vid_id)
+
+                success = self._extract_single(
+                    video, index, playlist_id=playlist_id, playlist_title=playlist_title,
+                    output_dir=pl_dir, is_playlist=True,
+                )
+
+                if success:
+                    consecutive_ok += 1
+                    if consecutive_ok >= 3 and delay > INITIAL_DELAY:
+                        delay = max(INITIAL_DELAY, delay * COOLDOWN_FACTOR)
+                    with self.lock:
+                        self.completed += 1
+                else:
+                    consecutive_ok = 0
+                    delay = min(MAX_DELAY, delay * BACKOFF_FACTOR)
+                    with self.lock:
+                        self.completed += 1
+                        self.errors += 1
+
+                save_index(index)
+                time.sleep(delay)
+
+            rebuild_index_md(index)
+            log.info(f"Playlist extraction complete: {self.completed}/{self.total} ({self.errors} errors)")
+
+        except Exception:
+            log.exception("Playlist extraction crashed unexpectedly")
+        finally:
             with self.lock:
                 self.running = False
-            return
-
-        with self.lock:
-            self.total = len(videos)
-
-        # Get playlist title from first video metadata or yt-dlp
-        playlist_title = None
-        import subprocess
-        try:
-            cmd = ["yt-dlp", "--flat-playlist", "--print", "%(playlist_title)s", "--playlist-items", "1", playlist_url]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-            playlist_title = result.stdout.strip() or None
-        except Exception:
-            pass
-
-        # Create playlist subfolder
-        pl_dir = TRANSCRIPTS_DIR / playlist_id
-        pl_dir.mkdir(parents=True, exist_ok=True)
-
-        index = load_index()
-
-        # Register playlist in index
-        index.setdefault("playlists", {})[playlist_id] = {
-            "title": playlist_title,
-            "video_count": len(videos),
-            "last_synced": datetime.now(timezone.utc).isoformat(),
-        }
-
-        delay = INITIAL_DELAY
-        consecutive_ok = 0
-
-        for video in videos:
-            vid_id = video["id"]
-
-            # Skip already-extracted
-            if vid_id in index.get("videos", {}) and index["videos"][vid_id].get("status") == "done":
-                log.info(f"Skipping (already extracted): {vid_id}")
-                with self.lock:
-                    self.completed += 1
-                continue
-
-            with self.lock:
-                self.current_title = video.get("title", vid_id)
-
-            success = self._extract_single(
-                video, index, playlist_id=playlist_id, playlist_title=playlist_title,
-                output_dir=pl_dir, is_playlist=True,
-            )
-
-            if success:
-                consecutive_ok += 1
-                if consecutive_ok >= 3 and delay > INITIAL_DELAY:
-                    delay = max(INITIAL_DELAY, delay * COOLDOWN_FACTOR)
-                with self.lock:
-                    self.completed += 1
-            else:
-                consecutive_ok = 0
-                delay = min(MAX_DELAY, delay * BACKOFF_FACTOR)
-                with self.lock:
-                    self.completed += 1
-                    self.errors += 1
-
-            save_index(index)
-            time.sleep(delay)
-
-        rebuild_index_md(index)
-
-        with self.lock:
-            self.running = False
-
-        log.info(f"Playlist extraction complete: {self.completed}/{self.total} ({self.errors} errors)")
 
     def run_individual(self, urls: list[str]):
         """Extract transcripts for individual video URLs."""
-        ind_dir = TRANSCRIPTS_DIR / "individual"
-        ind_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            ind_dir = TRANSCRIPTS_DIR / "individual"
+            ind_dir.mkdir(parents=True, exist_ok=True)
 
-        with self.lock:
-            self.running = True
-            self.completed = 0
-            self.total = len(urls)
-            self.errors = 0
+            index = load_index()
+            delay = INITIAL_DELAY
+            consecutive_ok = 0
 
-        index = load_index()
-        delay = INITIAL_DELAY
-        consecutive_ok = 0
+            for url in urls:
+                vid_id = parse_video_id(url)
+                if not vid_id:
+                    log.warning(f"Could not parse video ID from: {url}")
+                    with self.lock:
+                        self.completed += 1
+                        self.errors += 1
+                    continue
 
-        for url in urls:
-            vid_id = parse_video_id(url)
-            if not vid_id:
-                log.warning(f"Could not parse video ID from: {url}")
+                # Skip already-extracted
+                if vid_id in index.get("videos", {}) and index["videos"][vid_id].get("status") == "done":
+                    log.info(f"Skipping (already extracted): {vid_id}")
+                    with self.lock:
+                        self.completed += 1
+                    continue
+
                 with self.lock:
-                    self.completed += 1
-                    self.errors += 1
-                continue
+                    self.current_title = f"Fetching metadata for {vid_id}..."
 
-            # Skip already-extracted
-            if vid_id in index.get("videos", {}) and index["videos"][vid_id].get("status") == "done":
-                log.info(f"Skipping (already extracted): {vid_id}")
+                meta = fetch_video_metadata(vid_id)
+                if not meta:
+                    meta = {"id": vid_id, "title": vid_id, "upload_date": None, "duration": None}
+
+                video = {**meta, "sequence": None}
+
                 with self.lock:
-                    self.completed += 1
-                continue
+                    self.current_title = meta.get("title", vid_id)
 
+                success = self._extract_single(
+                    video, index, playlist_id=None, playlist_title=None,
+                    output_dir=ind_dir, is_playlist=False,
+                )
+
+                if success:
+                    consecutive_ok += 1
+                    if consecutive_ok >= 3 and delay > INITIAL_DELAY:
+                        delay = max(INITIAL_DELAY, delay * COOLDOWN_FACTOR)
+                    with self.lock:
+                        self.completed += 1
+                else:
+                    consecutive_ok = 0
+                    delay = min(MAX_DELAY, delay * BACKOFF_FACTOR)
+                    with self.lock:
+                        self.completed += 1
+                        self.errors += 1
+
+                save_index(index)
+                time.sleep(delay)
+
+            rebuild_index_md(index)
+            log.info(f"Individual extraction complete: {self.completed}/{self.total} ({self.errors} errors)")
+
+        except Exception:
+            log.exception("Individual extraction crashed unexpectedly")
+        finally:
             with self.lock:
-                self.current_title = f"Fetching metadata for {vid_id}..."
-
-            meta = fetch_video_metadata(vid_id)
-            if not meta:
-                meta = {"id": vid_id, "title": vid_id, "upload_date": None, "duration": None}
-
-            video = {**meta, "sequence": None}
-
-            with self.lock:
-                self.current_title = meta.get("title", vid_id)
-
-            success = self._extract_single(
-                video, index, playlist_id=None, playlist_title=None,
-                output_dir=ind_dir, is_playlist=False,
-            )
-
-            if success:
-                consecutive_ok += 1
-                if consecutive_ok >= 3 and delay > INITIAL_DELAY:
-                    delay = max(INITIAL_DELAY, delay * COOLDOWN_FACTOR)
-                with self.lock:
-                    self.completed += 1
-            else:
-                consecutive_ok = 0
-                delay = min(MAX_DELAY, delay * BACKOFF_FACTOR)
-                with self.lock:
-                    self.completed += 1
-                    self.errors += 1
-
-            save_index(index)
-            time.sleep(delay)
-
-        rebuild_index_md(index)
-
-        with self.lock:
-            self.running = False
-
-        log.info(f"Individual extraction complete: {self.completed}/{self.total} ({self.errors} errors)")
+                self.running = False
 
     def _extract_single(self, video: dict, index: dict,
                         playlist_id: str | None, playlist_title: str | None,
@@ -542,10 +568,10 @@ class ExtractionJob:
                     sequence=video.get("sequence"),
                 )
 
-                # Build filename
-                slug = sanitise_filename(video.get("title", vid_id))
+                # vid_id suffix prevents collisions; fallback slug to vid_id if title is non-ASCII
+                slug = sanitise_filename(video.get("title", vid_id)) or vid_id
                 if is_playlist and video.get("sequence") is not None:
-                    filename = f"{video['sequence']:03d}_{slug}.md"
+                    filename = f"{video['sequence']:03d}_{slug}_{vid_id}.md"
                 else:
                     filename = f"{vid_id}.md"
 
@@ -558,7 +584,7 @@ class ExtractionJob:
                     "title": video.get("title", vid_id),
                     "playlist_id": playlist_id,
                     "upload_date": video.get("upload_date"),
-                    "duration": format_duration(video["duration"]) if video.get("duration") else None,
+                    "duration": format_duration(video["duration"]) if video.get("duration") is not None else None,
                     "file_path": str(filepath.relative_to(BASE_DIR)),
                     "status": "done",
                     "extracted": datetime.now().strftime("%Y-%m-%d"),
@@ -580,7 +606,7 @@ class ExtractionJob:
             "title": video.get("title", vid_id),
             "playlist_id": playlist_id,
             "upload_date": video.get("upload_date"),
-            "duration": format_duration(video["duration"]) if video.get("duration") else None,
+            "duration": format_duration(video["duration"]) if video.get("duration") is not None else None,
             "file_path": None,
             "status": "error",
             "error": reason,
@@ -617,12 +643,13 @@ def api_status():
             "date": info.get("upload_date", "unknown"),
             "status": info.get("status", "unknown"),
             "video_id": vid_id,
+            "error": info.get("error"),
         })
 
     # Sort by date descending
     videos_list.sort(key=lambda v: v.get("date") or "0000", reverse=True)
 
-    # Reassign sequence numbers
+    # Reassign sequence numbers after sort
     for i, v in enumerate(videos_list, 1):
         v["seq"] = i
 
@@ -641,21 +668,33 @@ def api_status():
 
 @app.route("/api/extract", methods=["POST"])
 def api_extract():
-    if job.running:
-        return jsonify({"error": "Extraction already in progress"}), 409
-
     data = request.get_json()
+    if not data:
+        return jsonify({"error": "Invalid JSON body"}), 400
+
     mode = data.get("mode")
     urls = data.get("urls", [])
 
     if not urls:
         return jsonify({"error": "No URLs provided"}), 400
 
+    # Check-and-set running flag atomically inside the lock to prevent race conditions
+    with job.lock:
+        if job.running:
+            return jsonify({"error": "Extraction already in progress"}), 409
+        job.running = True
+        job.completed = 0
+        job.errors = 0
+        job.total = len(urls) if mode == "videos" else 0
+        job.current_title = "Starting..."
+
     if mode == "playlist":
         t = threading.Thread(target=job.run_playlist, args=(urls[0],), daemon=True)
     elif mode == "videos":
         t = threading.Thread(target=job.run_individual, args=(urls,), daemon=True)
     else:
+        with job.lock:
+            job.running = False
         return jsonify({"error": f"Invalid mode: {mode}"}), 400
 
     t.start()
@@ -681,9 +720,14 @@ def api_errors():
 
 def main():
     parser = argparse.ArgumentParser(description="ICT Transcript Database Builder")
-    parser.add_argument("--port", type=int, default=5000, help="Flask server port (default: 5000)")
+    parser.add_argument("--port", type=int, default=5001, help="Flask server port (default: 5001)")
     parser.add_argument("--host", default="127.0.0.1", help="Flask server host (default: 127.0.0.1)")
     args = parser.parse_args()
+
+    # Add file handler so extraction logs persist across server restarts
+    fh = logging.FileHandler(BASE_DIR / "extraction.log", encoding="utf-8")
+    fh.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"))
+    logging.getLogger().addHandler(fh)
 
     # Ensure directories exist
     TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)

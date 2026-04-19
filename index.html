@@ -427,6 +427,17 @@
     padding-right: 16px;
   }
 
+  .row-error-reason {
+    font-size: 11px;
+    color: var(--red);
+    font-family: var(--mono);
+    opacity: 0.75;
+    margin-top: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .row-playlist {
     font-family: var(--mono);
     font-size: 11px;
@@ -677,12 +688,12 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
     <div class="progress-card">
       <div class="progress-top">
         <div class="progress-label">Extracting transcripts...</div>
-        <div class="progress-count" id="progress-count">12 / 28</div>
+        <div class="progress-count" id="progress-count">0 / ?</div>
       </div>
       <div class="progress-track">
-        <div class="progress-fill" id="progress-fill" style="width: 42%"></div>
+        <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
       </div>
-      <div class="progress-current" id="progress-current">ICT Mentorship 2022 — Ep. 12: Order Blocks Revisited</div>
+      <div class="progress-current" id="progress-current">Starting...</div>
     </div>
   </div>
 
@@ -712,25 +723,8 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
 </div>
 
 <script>
-  // Demo data
-  const demoData = [
-    { seq: 1, title: "Pattern Recognition - Fiber OTE NYO and Asian Session", playlist: "Pattern Recognition", date: "2017-03-15", status: "done" },
-    { seq: 2, title: "ICT Optimal Trade Entry — Long Setup", playlist: "Pattern Recognition", date: "2017-03-18", status: "done" },
-    { seq: 3, title: "ICT Breaker Block — Bullish Example", playlist: "Pattern Recognition", date: "2017-03-22", status: "done" },
-    { seq: 4, title: "Fair Value Gap — 15min Timeframe", playlist: "Pattern Recognition", date: "2017-04-01", status: "done" },
-    { seq: 5, title: "Liquidity Sweep and Displacement", playlist: "Pattern Recognition", date: "2017-04-05", status: "error" },
-    { seq: 6, title: "ICT Silver Bullet — NY AM Session", playlist: "ICT Mentorship 2022", date: "2022-01-10", status: "done" },
-    { seq: 7, title: "Order Block Refinement — M15 to M1", playlist: "ICT Mentorship 2022", date: "2022-01-14", status: "done" },
-    { seq: 8, title: "Session Liquidity — Asian to London", playlist: "ICT Mentorship 2022", date: "2022-01-21", status: "done" },
-    { seq: 9, title: "AMD Model — Live NQ Example", playlist: "ICT Mentorship 2022", date: "2022-02-02", status: "done" },
-    { seq: 10, title: "Venom Model — Turtle Soup Pattern", playlist: "ICT Mentorship 2022", date: "2022-02-08", status: "error" },
-    { seq: 11, title: "Opening Range Theory — First 30min", playlist: "ICT 2024 Lectures", date: "2024-03-11", status: "done" },
-    { seq: 12, title: "Suspension Blocks and NDOG", playlist: "ICT 2024 Lectures", date: "2024-03-15", status: "done" },
-    { seq: 13, title: "IFVG — Inversion Fair Value Gap", playlist: "ICT 2024 Lectures", date: "2024-03-20", status: "done" },
-    { seq: 14, title: "Unicorn Model — ES Setup", playlist: "ICT 2024 Lectures", date: "2024-04-02", status: "done" },
-    { seq: 15, title: "Judas Swing — London Open", playlist: "ICT 2024 Lectures", date: "2024-04-08", status: "done" },
-  ];
-
+  let videoData = [];
+  let progressInterval = null;
   let currentFilter = 'all';
   let searchQuery = '';
   let inputMode = 'playlist';
@@ -743,8 +737,8 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
     document.getElementById('pane-videos').classList.toggle('active', mode === 'videos');
   }
 
-  // Live URL counter for textarea
-  document.addEventListener('DOMContentLoaded', () => {
+  document.addEventListener('DOMContentLoaded', async () => {
+    // Live URL counter for textarea
     const ta = document.getElementById('url-input-videos');
     ta.addEventListener('input', () => {
       const lines = ta.value.split('\n').filter(l => /youtube\.com|youtu\.be/i.test(l.trim()));
@@ -752,38 +746,83 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
       counter.textContent = `${lines.length} URL${lines.length !== 1 ? 's' : ''} detected`;
       counter.classList.toggle('has-urls', lines.length > 0);
     });
+
+    // Load current database state
+    await fetchStatus();
+
+    // Resume progress polling if server is mid-extraction (e.g. after a page refresh)
+    try {
+      const p = await fetch('/api/progress').then(r => r.json());
+      if (p && p.running) {
+        document.getElementById('progress-section').classList.add('active');
+        startProgressPolling(() => fetchStatus());
+      }
+    } catch (e) { /* server may not be running yet */ }
   });
 
-  function updateStats() {
-    document.getElementById('stat-total').textContent = demoData.length;
-    document.getElementById('stat-done').textContent = demoData.filter(d => d.status === 'done').length;
-    document.getElementById('stat-errors').textContent = demoData.filter(d => d.status === 'error').length;
-    const playlists = new Set(demoData.map(d => d.playlist));
-    document.getElementById('stat-playlists').textContent = playlists.size;
+  async function fetchStatus() {
+    try {
+      const r = await fetch('/api/status');
+      const s = await r.json();
+      videoData = s.videos || [];
+      document.getElementById('stat-total').textContent = s.total;
+      document.getElementById('stat-done').textContent = s.extracted;
+      document.getElementById('stat-errors').textContent = s.errors;
+      document.getElementById('stat-playlists').textContent = s.playlists;
+      renderTable();
+    } catch (e) {
+      console.error('fetchStatus failed:', e);
+    }
+  }
+
+  function startProgressPolling(onDone) {
+    if (progressInterval) clearInterval(progressInterval);
+    progressInterval = setInterval(async () => {
+      try {
+        const p = await fetch('/api/progress').then(r => r.json());
+        const pct = p.total > 0 ? Math.round((p.completed / p.total) * 100) : 0;
+        document.getElementById('progress-count').textContent = `${p.completed} / ${p.total || '?'}`;
+        document.getElementById('progress-fill').style.width = pct + '%';
+        document.getElementById('progress-current').textContent = p.current || '';
+        if (!p.running) {
+          clearInterval(progressInterval);
+          progressInterval = null;
+          onDone && onDone();
+        }
+      } catch (e) {
+        console.error('progress poll failed:', e);
+      }
+    }, 500);
   }
 
   function renderTable() {
     const body = document.getElementById('table-body');
-    let filtered = demoData;
+    let filtered = videoData;
 
     if (currentFilter === 'done') filtered = filtered.filter(d => d.status === 'done');
     if (currentFilter === 'error') filtered = filtered.filter(d => d.status === 'error');
     if (searchQuery) filtered = filtered.filter(d => d.title.toLowerCase().includes(searchQuery.toLowerCase()));
 
     if (filtered.length === 0) {
+      const msg = videoData.length === 0
+        ? 'No transcripts extracted yet.<br>Paste a playlist URL above to get started.'
+        : 'No transcripts match your filter';
       body.innerHTML = `
         <div class="empty-state">
           <div class="empty-icon">⊘</div>
-          <div class="empty-text">No transcripts match your filter</div>
+          <div class="empty-text">${msg}</div>
         </div>`;
       return;
     }
 
-    const escHtml = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const escHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     body.innerHTML = filtered.map(d => `
       <div class="table-row">
         <div class="row-seq">${String(d.seq).padStart(3, '0')}</div>
-        <div class="row-title">${escHtml(d.title)}</div>
+        <div class="row-title">
+          ${escHtml(d.title)}
+          ${d.status === 'error' && d.error ? `<div class="row-error-reason">${escHtml(d.error)}</div>` : ''}
+        </div>
         <div class="row-playlist">${escHtml(d.playlist)}</div>
         <div class="row-date">${d.date}</div>
         <div class="row-status status-${d.status}">
@@ -793,7 +832,7 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
       </div>
     `).join('');
 
-    document.getElementById('results-count').textContent = `${filtered.length} of ${demoData.length} videos`;
+    document.getElementById('results-count').textContent = `${filtered.length} of ${videoData.length} videos`;
   }
 
   function setTab(el, filter) {
@@ -808,8 +847,8 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
     renderTable();
   }
 
-  function handleExtract(mode) {
-    let btn, inputEl;
+  async function handleExtract(mode) {
+    let btn, inputEl, urls;
 
     if (mode === 'playlist') {
       inputEl = document.getElementById('url-input-playlist');
@@ -817,83 +856,68 @@ https://youtu.be/dQw4w9WgXcQ"></textarea>
       const url = inputEl.value.trim();
       if (!url) return;
       if (!/youtube\.com|youtu\.be/i.test(url)) {
-        inputEl.style.borderColor = '#ef4444';
-        setTimeout(() => inputEl.style.borderColor = '', 1500);
-        return;
+        flashBorder(inputEl, '#ef4444'); return;
       }
       if (!/list=/i.test(url)) {
-        inputEl.style.borderColor = '#f59e0b';
-        setTimeout(() => inputEl.style.borderColor = '', 1500);
-        return;
+        flashBorder(inputEl, '#f59e0b'); return;
       }
+      urls = [url];
     } else {
       inputEl = document.getElementById('url-input-videos');
       btn = document.getElementById('btn-extract-videos');
-      const urls = inputEl.value.split('\n')
-        .map(l => l.trim())
-        .filter(l => /youtube\.com|youtu\.be/i.test(l));
+      urls = inputEl.value.split('\n').map(l => l.trim())
+               .filter(l => /youtube\.com|youtu\.be/i.test(l));
       if (urls.length === 0) {
-        inputEl.style.borderColor = '#ef4444';
-        setTimeout(() => inputEl.style.borderColor = '', 1500);
-        return;
+        flashBorder(inputEl, '#ef4444'); return;
       }
     }
 
-    const sourceLabel = mode === 'playlist' ? 'Playlist Import' : 'Individual Import';
-    const prog = document.getElementById('progress-section');
-    prog.classList.add('active');
     btn.disabled = true;
     btn.textContent = 'Running...';
+    document.getElementById('progress-section').classList.add('active');
+    document.getElementById('progress-count').textContent = '0 / ?';
+    document.getElementById('progress-fill').style.width = '0%';
+    document.getElementById('progress-current').textContent = 'Starting...';
 
-    const demoTitles = mode === 'playlist' ? [
-      "ICT General Market Commentary — Nov 24, 2025",
-      "ICT General Market Commentary — Nov 21, 2025",
-      "ICT General Market Commentary — Nov 19, 2025",
-      "ICT General Market Commentary — Nov 17, 2025",
-      "ICT General Market Commentary — Nov 14, 2025",
-    ] : inputEl.value.split('\n')
-        .map(l => l.trim())
-        .filter(l => /youtube\.com|youtu\.be/i.test(l))
-        .map((u, i) => `Video ${i + 1} — ${u.slice(-11)}`);
+    let res;
+    try {
+      res = await fetch('/api/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, urls })
+      });
+    } catch (e) {
+      alert('Network error: ' + e.message);
+      resetExtractUI(btn); return;
+    }
 
-    const total = demoTitles.length;
-    let count = 0;
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ error: res.statusText }));
+      alert('Error: ' + (err.error || res.status));
+      resetExtractUI(btn); return;
+    }
 
-    const iv = setInterval(() => {
-      count++;
-      document.getElementById('progress-count').textContent = `${count} / ${total}`;
-      document.getElementById('progress-fill').style.width = `${(count / total) * 100}%`;
-      document.getElementById('progress-current').textContent = demoTitles[count - 1] || '';
-
-      if (count >= total) {
-        clearInterval(iv);
-        prog.classList.remove('active');
-        btn.disabled = false;
-        btn.textContent = 'Extract';
-        inputEl.value = '';
-        if (mode === 'videos') {
-          document.getElementById('url-count').textContent = '0 URLs detected';
-          document.getElementById('url-count').classList.remove('has-urls');
-        }
-
-        const baseSeq = demoData.length;
-        demoTitles.forEach((t, i) => {
-          demoData.push({
-            seq: baseSeq + i + 1,
-            title: t,
-            playlist: sourceLabel,
-            date: '2025-11-24',
-            status: i === 2 ? 'error' : 'done'
-          });
-        });
-        updateStats();
-        renderTable();
+    startProgressPolling(() => {
+      resetExtractUI(btn);
+      inputEl.value = '';
+      if (mode === 'videos') {
+        document.getElementById('url-count').textContent = '0 URLs detected';
+        document.getElementById('url-count').classList.remove('has-urls');
       }
-    }, 400);
+      fetchStatus();
+    });
   }
 
-  updateStats();
-  renderTable();
+  function flashBorder(el, color) {
+    el.style.borderColor = color;
+    setTimeout(() => el.style.borderColor = '', 1500);
+  }
+
+  function resetExtractUI(btn) {
+    btn.disabled = false;
+    btn.textContent = 'Extract';
+    document.getElementById('progress-section').classList.remove('active');
+  }
 </script>
 </body>
 </html>
