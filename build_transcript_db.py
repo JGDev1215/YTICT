@@ -643,7 +643,7 @@ def api_status():
             "seq": len(videos_list) + 1,
             "title": info.get("title", vid_id),
             "playlist": index.get("playlists", {}).get(info.get("playlist_id", ""), {}).get("title", "Individual"),
-            "date": info.get("upload_date", "unknown"),
+            "date": info.get("upload_date") or "unknown",
             "status": info.get("status", "unknown"),
             "video_id": vid_id,
             "error": info.get("error"),
